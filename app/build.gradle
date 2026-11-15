@@ -1,0 +1,54 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'io.github.ysjohnson.kugouautosignin'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'io.github.ysjohnson.kugouautosignin'
+        minSdk 23
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    signingConfigs {
+        release {
+            storeFile rootProject.file('.signing/module.jks')
+            storePassword 'kugou-module-build'
+            keyAlias 'kugou-module'
+            keyPassword 'kugou-module-build'
+        }
+    }
+    buildTypes { release { signingConfig signingConfigs.release } }
+}
+
+dependencies {
+    compileOnly 'de.robv.android.xposed:api:82'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}
+
+tasks.register('prepareReleaseSigning', Exec) {
+    def keyFile = rootProject.file('.signing/module.jks')
+    onlyIf { !keyFile.exists() }
+    doFirst { keyFile.parentFile.mkdirs() }
+    commandLine "${System.getProperty('java.home')}/bin/keytool",
+            '-genkeypair', '-keystore', keyFile.absolutePath,
+            '-storepass', 'kugou-module-build', '-keypass', 'kugou-module-build',
+            '-alias', 'kugou-module', '-keyalg', 'RSA', '-keysize', '3072',
+            '-validity', '10000', '-dname', 'CN=KugouAutoSignin', '-noprompt'
+}
+
+tasks.configureEach {
+    if (name == 'validateSigningRelease') dependsOn 'prepareReleaseSigning'
+}
+
+tasks.register('packageModule', Copy) {
+    dependsOn 'assembleRelease'
+    from layout.buildDirectory.file('outputs/apk/release/app-release.apk')
+    into rootProject.file('dist')
+    rename { 'KugouAutoSignin-1.0.0.apk' }
+}

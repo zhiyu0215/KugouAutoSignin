@@ -1,0 +1,8 @@
+.analysis/
+.gradle/
+.gradle-home/
+.signing/
+**/build/
+local.properties
+base.apk
+dist/
