@@ -1,5 +1,12 @@
 plugins { id 'com.android.application' }
 
+def moduleVersionName = (project.findProperty('moduleVersionName') ?: '1.0.1') as String
+def moduleVersionCode = (project.findProperty('moduleVersionCode') ?: '2') as Integer
+def moduleStoreFile = (project.findProperty('moduleStoreFile') ?: '.signing/module.jks') as String
+def moduleStorePassword = (project.findProperty('moduleStorePassword') ?: 'kugou-module-build') as String
+def moduleKeyAlias = (project.findProperty('moduleKeyAlias') ?: 'kugou-module') as String
+def moduleKeyPassword = (project.findProperty('moduleKeyPassword') ?: 'kugou-module-build') as String
+
 android {
     namespace 'io.github.ysjohnson.kugouautosignin'
     compileSdk 35
@@ -7,8 +14,8 @@ android {
         applicationId 'io.github.ysjohnson.kugouautosignin'
         minSdk 23
         targetSdk 35
-        versionCode 1
-        versionName '1.0.0'
+        versionCode moduleVersionCode
+        versionName moduleVersionName
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
@@ -16,10 +23,10 @@ android {
     }
     signingConfigs {
         release {
-            storeFile rootProject.file('.signing/module.jks')
-            storePassword 'kugou-module-build'
-            keyAlias 'kugou-module'
-            keyPassword 'kugou-module-build'
+            storeFile rootProject.file(moduleStoreFile)
+            storePassword moduleStorePassword
+            keyAlias moduleKeyAlias
+            keyPassword moduleKeyPassword
         }
     }
     buildTypes { release { signingConfig signingConfigs.release } }
@@ -32,13 +39,13 @@ dependencies {
 }
 
 tasks.register('prepareReleaseSigning', Exec) {
-    def keyFile = rootProject.file('.signing/module.jks')
+    def keyFile = rootProject.file(moduleStoreFile)
     onlyIf { !keyFile.exists() }
     doFirst { keyFile.parentFile.mkdirs() }
     commandLine "${System.getProperty('java.home')}/bin/keytool",
             '-genkeypair', '-keystore', keyFile.absolutePath,
-            '-storepass', 'kugou-module-build', '-keypass', 'kugou-module-build',
-            '-alias', 'kugou-module', '-keyalg', 'RSA', '-keysize', '3072',
+            '-storepass', moduleStorePassword, '-keypass', moduleKeyPassword,
+            '-alias', moduleKeyAlias, '-keyalg', 'RSA', '-keysize', '3072',
             '-validity', '10000', '-dname', 'CN=KugouAutoSignin', '-noprompt'
 }
 
@@ -50,5 +57,5 @@ tasks.register('packageModule', Copy) {
     dependsOn 'assembleRelease'
     from layout.buildDirectory.file('outputs/apk/release/app-release.apk')
     into rootProject.file('dist')
-    rename { 'KugouAutoSignin-1.0.0.apk' }
+    rename { "KugouAutoSignin-${moduleVersionName}.apk" }
 }
