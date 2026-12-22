@@ -1,0 +1,116 @@
+name: Build & Release Module
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（不含 v，例如 1.0.1）'
+        required: false
+        default: '1.0.1'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('**/*.gradle', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            VERSION="${{ github.event.inputs.version }}"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          echo "name=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "code=$(date +%y%m%d%H)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.MODULE_KEYSTORE_BASE64 }}
+        run: |
+          mkdir -p .signing
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > .signing/module.jks
+            echo "使用仓库 Secret MODULE_KEYSTORE_BASE64 中的签名密钥"
+          else
+            echo "::warning::未配置 MODULE_KEYSTORE_BASE64，本次将自动生成新签名密钥，包无法覆盖安装旧版本"
+          fi
+
+      - name: Build module
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon testDebugUnitTest lintRelease packageModule \
+            -PmoduleVersionName=${{ steps.ver.outputs.name }} \
+            -PmoduleVersionCode=${{ steps.ver.outputs.code }} \
+            -PmoduleStorePassword=${{ secrets.MODULE_KEYSTORE_PASSWORD || 'kugou-module-build' }} \
+            -PmoduleKeyAlias=${{ secrets.MODULE_KEY_ALIAS || 'kugou-module' }} \
+            -PmoduleKeyPassword=${{ secrets.MODULE_KEY_PASSWORD || 'kugou-module-build' }}
+
+      - name: Show artifact
+        run: ls -l dist/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KugouAutoSignin-${{ steps.ver.outputs.name }}
+          path: dist/*.apk
+          if-no-files-found: error
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.name }}
+          name: v${{ steps.ver.outputs.name }} · 适配酷狗概念版 5.3.4
+          files: dist/*.apk
+          fail_on_unmatched_files: true
+          body: |
+            ## KugouAutoSignin v${{ steps.ver.outputs.name }}
+
+            **适配版本：酷狗概念版 5.3.4 (11640)**（上一版适配 5.2.9 (11590)）
+
+            ### 本次修复
+            - 5.3.4 的 R8 把账号环境类 `com.kugou.common.environment.a` 重打包成 `hx.a`（`V0()J` / `M0()String` 方法名未变），旧版模块因此在对 `onResume` 取账号时抛 `XposedHelpers$ClassNotFoundError`：自动签到永不执行、点设置入口直接 FC。
+            - 账号类改为候选表（`hx.a` → `com.kugou.common.environment.a`），两者都失效时用 `com.kugou.common.network.y.d(Map, "")` 回写的 `userid`/`token` 兜底，不再硬依赖混淆类名。
+            - 适配 `network.y.d(Map, String)` 返回类型由 `void` 变为 `Map`。
+            - 设置页弹窗全量 try/catch，不再崩溃。
+
+            ### 实机验证（酷狗概念版 5.3.4 / Android 17）
+            ```
+            每日签到：领取成功
+            VIP 领取：领取成功
+            ```
+            两个接口均可用，模块按账号每天仅执行一次（北京时间跨日重置）。
+
+            ### 安装
+            1. 安装本 Release 中的 APK；
+            2. LSPosed 中启用模块 **并勾选作用域「酷狗概念版」**（仅勾作用域不启用模块不会生效）；
+            3. 强行停止酷狗概念版后重新打开。
+
+            > 若你之前安装的是其他签名的构建，请先卸载再安装本包（签名不同无法覆盖）。
