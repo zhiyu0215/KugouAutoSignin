@@ -30,8 +30,14 @@ public final class MainHook implements IXposedHookLoadPackage {
     private static final String GITHUB_URL = "https://github.com/YSJohnson/KugouAutoSignin";
     private static final String PREFS = "kugou_auto_signin";
     private static final String SETTINGS = "com.kugou.android.setting.activity.SettingFragment";
+    private static final String NETWORK = "com.kugou.common.network.y";
     private static final AtomicBoolean RUNNING = new AtomicBoolean();
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
+    // 账号信息所在类：5.3.4 起由 com.kugou.common.environment.a 迁移到 hx.a，方法名未变。
+    private static final String[] ACCOUNT_CLASSES = {
+            "hx.a",
+            "com.kugou.common.environment.a"
+    };
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam param) {
@@ -64,14 +70,56 @@ public final class MainHook implements IXposedHookLoadPackage {
         }
     }
 
+    private static Class<?> accountClass(ClassLoader loader) {
+        for (String name : ACCOUNT_CLASSES) {
+            try {
+                Class<?> type = XposedHelpers.findClass(name, loader);
+                if (type != null) return type;
+            } catch (Throwable ignored) {
+                // 换下一个候选类名
+            }
+        }
+        throw new IllegalStateException("account class");
+    }
+
     private static Object account(ClassLoader loader, String method) {
-        return XposedHelpers.callStaticMethod(
-                XposedHelpers.findClass("com.kugou.common.environment.a", loader), method);
+        return XposedHelpers.callStaticMethod(accountClass(loader), method);
+    }
+
+    // 复用宿主签名参数生成器（com.kugou.common.network.y.d），它会写入 userid/token 并计算 signature。
+    @SuppressWarnings("unchecked")
+    private static Map<String, String> fill(ClassLoader loader, Map<String, String> params) {
+        Object result = XposedHelpers.callStaticMethod(
+                XposedHelpers.findClass(NETWORK, loader), "d", params, "");
+        if (result instanceof Map) return (Map<String, String>) result;
+        return params;
+    }
+
+    private static long currentUser(ClassLoader loader) {
+        try {
+            return ((Number) account(loader, "V0")).longValue();
+        } catch (Throwable error) {
+            Object value = fill(loader, new LinkedHashMap<String, String>()).get("userid");
+            if (value == null) return 0L;
+            try {
+                return Long.parseLong(value.toString());
+            } catch (NumberFormatException invalid) {
+                return 0L;
+            }
+        }
+    }
+
+    private static String currentToken(ClassLoader loader) {
+        try {
+            return (String) account(loader, "M0");
+        } catch (Throwable error) {
+            return fill(loader, new LinkedHashMap<String, String>()).get("token");
+        }
     }
 
     private static void sign(Context context, ClassLoader loader, boolean manual, ResultCallback callback) {
-        long user = ((Number) account(loader, "V0")).longValue();
-        String token = (String) account(loader, "M0");
+        long user = currentUser(loader);
+        String token = currentToken(loader);
         if (user <= 0 || token == null || token.isEmpty()) {
             if (manual) callback.onResult("请先登录酷狗概念版，再点击手动补签。");
             return;
@@ -126,8 +174,7 @@ public final class MainHook implements IXposedHookLoadPackage {
             params.put("kugouid", Long.toString(user));
             params.put("ad_type", "1");
         }
-        XposedHelpers.callStaticMethod(XposedHelpers.findClass("com.kugou.common.network.y", loader),
-                "d", params, "");
+        params = fill(loader, params);
         if (!Long.toString(user).equals(params.get("userid")) || !token.equals(params.get("token"))) {
             return "账号已变化，请使用当前账号重新补签";
         }
@@ -186,9 +233,20 @@ public final class MainHook implements IXposedHookLoadPackage {
     private static void showProjectDialog(Activity activity) {
         if (activity.isFinishing() || activity.isDestroyed()) return;
         ClassLoader loader = activity.getClassLoader();
-        long user = ((Number) account(loader, "V0")).longValue();
+        long user = 0L;
+        String token = null;
+        try {
+            user = currentUser(loader);
+            token = currentToken(loader);
+        } catch (Throwable error) {
+            log("读取账号", error);
+        }
         SharedPreferences prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        ProjectDialog dialog = new ProjectDialog(activity, prefs.getString("result." + user, "尚无签到记录"));
+        String last = prefs.getString("result." + user, "尚无签到记录");
+        if (user <= 0 || token == null || token.isEmpty()) {
+            last = "请先登录酷狗概念版，再点击手动补签。";
+        }
+        ProjectDialog dialog = new ProjectDialog(activity, last);
         dialog.setGithubAction(() -> {
             try {
                 activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(GITHUB_URL)));
