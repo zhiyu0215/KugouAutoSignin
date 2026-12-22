@@ -1,4 +1,4 @@
-"""Check the reflected 5.2.9 host methods and the packaged Xposed entry point."""
+"""Check the reflected 5.3.4 host methods and the packaged Xposed entry point."""
 import argparse
 import re
 import struct
@@ -65,8 +65,12 @@ def definitions(data, owners):
     return result
 
 
+# 5.3.4 (11640) 起账号环境类由 com.kugou.common.environment.a 迁移到 hx.a，方法名不变。
+# 这里保留旧类名作为兼容候选，两个里有一个满足即可。
+ACCOUNT_OWNERS = ('Lhx/a;', 'Lcom/kugou/common/environment/a;')
+ACCOUNT_METHODS = {'V0()J', 'M0()Ljava/lang/String;'}
+
 EXPECTED = {
-    'Lcom/kugou/common/environment/a;': {'V0()J', 'M0()Ljava/lang/String;'},
     'Lcom/kugou/common/network/y;': {'d(Ljava/util/Map;Ljava/lang/String;)Ljava/util/Map;'},
     'Lretrofit2/w$b;': {
         '<init>()V', 'n(Ljava/lang/String;)Lretrofit2/w$b;',
@@ -110,15 +114,19 @@ def scan(path, owners):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', default='base.apk')
-    parser.add_argument('--module', default='dist/KugouAutoSignin-1.0.0.apk')
+    parser.add_argument('--module', default='dist/KugouAutoSignin-1.0.1.apk')
     args = parser.parse_args()
-    host = scan(args.host, set(EXPECTED))
+    owners = set(EXPECTED) | set(ACCOUNT_OWNERS)
+    host = scan(args.host, owners)
     missing = []
+    if not any(ACCOUNT_METHODS <= host.get(owner, set()) for owner in ACCOUNT_OWNERS):
+        missing.append(' / '.join(ACCOUNT_OWNERS) + ' -> ' + ', '.join(sorted(ACCOUNT_METHODS)))
     for owner, signatures in EXPECTED.items():
         missing.extend(owner + ' -> ' + name for name in sorted(signatures - host.get(owner, set())))
     if missing:
         raise SystemExit('Missing host definitions:\n' + '\n'.join(missing))
-    print('Host contract: %d reflected methods verified' % sum(map(len, EXPECTED.values())))
+    print('Host contract: %d reflected methods verified' % (
+        sum(map(len, EXPECTED.values())) + len(ACCOUNT_METHODS)))
     with zipfile.ZipFile(args.module) as apk:
         entry = apk.read('assets/xposed_init').decode().strip()
         assert entry == 'com.kugou.autosignin.MainHook', entry
